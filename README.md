@@ -1,12 +1,12 @@
 # calczip
 
-Zip tools for the ClockworkPi PicoCalc's shell. For now that's `unzip`; `zip` is to come.
+Zip tools for the ClockworkPi PicoCalc's shell: `unzip` and `zip`.
 
 Needs an RP2350 board (Pico 2, Pico 2 W, Pico Plus 2 W) with [Blair Leduc's shell](https://github.com/BlairLeduc/picocalc-shell) on the card.
 
 ## Installing
 
-Copy `unzip.uf2` to `/pico2-apps/` on the card.
+Copy `unzip.uf2` and `zip.uf2` to `/pico2-apps/` on the card.
 
 ## unzip
 
@@ -27,7 +27,22 @@ Copy `unzip.uf2` to `/pico2-apps/` on the card.
 - Files with a password, and files packed with anything but the usual deflate (or not packed at all), are skipped with a message.
 - Brk stops between files.
 
-A program the shell runs can't leave its output on the shell's screen, so unzip waits for a key before going back.
+## zip
+
+    zip NAME.zip FILE...        packs the files (* and ? choose several)
+    zip -r NAME.zip FOLDER      packs the folder, and the folders in it
+    zip -o NAME.zip FILE...     replaces NAME.zip without asking
+    zip                         lets you choose a file or folder from a list
+
+`.zip` is added to the name if it has no ending of its own. In the shell's DOS flavour the options are `/R` and `/O`.
+
+- zip makes a new zip each time. One that's already there is replaced only when you say so.
+- The zip is written beside its final name and put in its place once it's whole.
+- Names in the zip are as you typed them from the current folder, with any leading `/` dropped, and each file keeps its date. Folders are kept too, empty ones included.
+- In the list, Enter packs the file chosen into `NAME.zip` beside it, and Z packs the highlighted file or folder.
+- Brk stops between files, and no zip is left behind.
+
+A program the shell runs can't leave its output on the shell's screen, so both wait for a key before going back.
 
 ## Building
 
@@ -38,4 +53,4 @@ A program the shell runs can't leave its output on the shell's screen, so unzip 
 
 ## Thanks and licences
 
-calczip is MIT licensed. It uses [miniz](https://github.com/richgel999/miniz) (MIT) for the zip files, Blair Leduc's [picocalc-text-starter](https://github.com/BlairLeduc/picocalc-text-starter) drivers (MIT) and his shell's program interface (`picocalc_shell.h`, MIT), and the card setup from [picocalc-extras](https://github.com/ctorkildson-netizen/picocalc-extras).
+calczip is MIT licensed. It uses [miniz](https://github.com/richgel999/miniz) (MIT) to read and write the zip files, Blair Leduc's [picocalc-text-starter](https://github.com/BlairLeduc/picocalc-text-starter) drivers (MIT) and his shell's program interface (`picocalc_shell.h`, MIT), and the card setup and file picker from [picocalc-extras](https://github.com/ctorkildson-netizen/picocalc-extras).

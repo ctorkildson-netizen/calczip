@@ -23,78 +23,16 @@
 #include <strings.h>
 #include "pico/stdlib.h"
 #include "drivers/picocalc.h"
-#include "drivers/lcd.h"
-#include "drivers/font.h"
 #include "ff.h"
 #include "picocalc_shell.h"
 #include "miniz.h"
 #include "picker.h"
 #include "version.h"
+#include "common.h"
 
 PICOCALC_SHELL_TAKES_ARGS("unzip");
 
 volatile bool user_interrupt = false;	/* the text starter's keyboard driver sets it on Brk */
-
-#define PATH_MAX_ 260
-#define SCREEN_LINES 30			/* lines before "-- more --" in a listing */
-
-/* ---- the screen ------------------------------------------------------- */
-
-static int lines;			/* printed since the last pause */
-static bool quiet_more;			/* q at "-- more --": stop pausing, stop listing */
-
-static void line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void line(const char *fmt, ...)
-{
-	va_list ap;
-	va_start(ap, fmt);
-	vprintf(fmt, ap);
-	va_end(ap);
-	printf("\n");
-	lines++;
-}
-
-/* for a listing: wait after a screenful */
-static bool more(void)
-{
-	if (lines < SCREEN_LINES) return true;
-	printf("-- more -- (q stops)");
-	int c = getchar();
-	printf("\r                    \r");
-	lines = 0;
-	if (c == 'q' || c == 'Q' || c == 0x1b) { quiet_more = true; return false; }
-	return true;
-}
-
-static void finish(void)
-{
-	printf("\nPress a key to go back.");
-	getchar();
-	if (!picocalc_shell_exit()) {
-		printf("\nThe shell isn't on the card. Switch off to leave.");
-		for (;;) sleep_ms(1000);
-	}
-}
-
-/* ---- the card ---------------------------------------------------------- */
-
-static size_t zip_read(void *opaque, mz_uint64 ofs, void *buf, size_t n)
-{
-	FIL *f = opaque;
-	if (f_lseek(f, (FSIZE_t)ofs) != FR_OK) return 0;
-	UINT got = 0;
-	if (f_read(f, buf, (UINT)n, &got) != FR_OK) return 0;
-	return got;
-}
-
-static size_t file_write(void *opaque, mz_uint64 ofs, const void *buf, size_t n)
-{
-	(void)ofs;
-	FIL *f = opaque;
-	UINT put = 0;
-	if (f_write(f, buf, (UINT)n, &put) != FR_OK) return 0;
-	return put;
-}
 
 /* make each folder along path (not the last name in it) */
 static bool make_folders(char *path)
@@ -107,12 +45,6 @@ static bool make_folders(char *path)
 		if (r != FR_OK && r != FR_EXIST) return false;
 	}
 	return true;
-}
-
-static bool exists(const char *path)
-{
-	FILINFO fi;
-	return f_stat(path, &fi) == FR_OK;
 }
 
 /* ---- names in the zip -------------------------------------------------- */
@@ -141,13 +73,6 @@ static bool out_path(const char *dest, const char *name, char *out, size_t size)
 	}
 	out[n] = 0;
 	return n > 0;
-}
-
-static void size_text(mz_uint64 b, char *out, size_t size)
-{
-	if (b < 10000) snprintf(out, size, "%uB", (unsigned)b);
-	else if (b < 10000 * 1024ull) snprintf(out, size, "%uK", (unsigned)((b + 512) / 1024));
-	else snprintf(out, size, "%uM", (unsigned)((b + 512 * 1024) / (1024 * 1024)));
 }
 
 /* ---- the work ---------------------------------------------------------- */
@@ -229,7 +154,7 @@ static void unpack(mz_zip_archive *z, job_t *j)
 		/* written beside its final name, then put in its place */
 		snprintf(tmp, sizeof tmp, "%s.unz", path);
 		if (f_open(&out, tmp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { line("can't write %s", shown); failed++; continue; }
-		bool ok = mz_zip_reader_extract_to_callback(z, i, file_write, &out, 0);
+		bool ok = mz_zip_reader_extract_to_callback(z, i, fat_write, &out, 0);
 		FRESULT closed = f_close(&out);
 		if (!ok || closed != FR_OK) {
 			f_unlink(tmp);
@@ -281,36 +206,28 @@ enum { ARGS_STOP, ARGS_RUN, ARGS_PICK };
    starting in j->dest), or ARGS_STOP (having said why) */
 static int read_args(job_t *j)
 {
-	static char text[PICOCALC_SHELL_ARGS_SIZE];
-	FIL f;
-	UINT got = 0;
 	snprintf(j->dest, sizeof j->dest, "/");
-	if (f_open(&f, PICOCALC_SHELL_ARGS_FILE, FA_READ) != FR_OK) return ARGS_PICK;	/* not started by the shell */
-	f_read(&f, text, sizeof text, &got);
-	f_close(&f);
-	f_unlink(PICOCALC_SHELL_ARGS_FILE);
-
 	picocalc_shell_args_t args;
-	if (!picocalc_shell_args_parse(text, got, "unzip", &args)) return ARGS_PICK;
+	if (!shell_args("unzip", &args)) return ARGS_PICK;	/* not started by the shell */
 	snprintf(j->dest, sizeof j->dest, "%s", args.dir);
 	if (args.argc == 0) return ARGS_PICK;
 	bool have_zip = false, want_dir = false;
 	for (int i = 0; i < args.argc; i++) {
 		const char *w = picocalc_shell_args_word(&args, i);
-		bool opt = (w[0] == '-' || (args.dos && w[0] == '/')) && w[1] && !w[2];
+		int o = option(&args, w);
 		if (want_dir) {
 			if (!picocalc_shell_args_path(&args, w, j->dest, sizeof j->dest)) { line("%s isn't a folder name.", w); return ARGS_STOP; }
 			want_dir = false;
-		} else if (opt && (w[1] == 'l' || w[1] == 'L')) {
+		} else if (o == 'l') {
 			j->list = true;
-		} else if (opt && (w[1] == 'o' || w[1] == 'O')) {
+		} else if (o == 'o') {
 			j->overwrite = true;
-		} else if (opt && (w[1] == 'd' || w[1] == 'D')) {
+		} else if (o == 'd') {
 			want_dir = true;
-		} else if (opt && (w[1] == 'h' || w[1] == 'H' || w[1] == '?')) {
+		} else if (o == 'h' || o == '?') {
 			usage();
 			return ARGS_STOP;
-		} else if (opt) {
+		} else if (o) {
 			line("unzip doesn't know %s.", w);
 			line("");
 			usage();
@@ -344,7 +261,7 @@ static void run(job_t *j)
 		return;
 	}
 	memset(&z, 0, sizeof z);
-	z.m_pRead = zip_read;
+	z.m_pRead = fat_read;
 	z.m_pIO_opaque = &zf;
 	if (!mz_zip_reader_init(&z, f_size(&zf), 0)) {
 		line("%s isn't a zip file, or it's damaged.", j->zip);
@@ -359,17 +276,6 @@ static bool is_zip(const char *name)
 {
 	size_t n = strlen(name);
 	return n > 4 && !strcasecmp(name + n - 4, ".zip");
-}
-
-/* back to the console after the picker: its font, a clear screen */
-static void clear(void)
-{
-	lcd_set_font(&font_8x10);
-	lcd_scroll_clear();
-	lcd_clear_screen();
-	printf("\033[2J\033[H");
-	lines = 0;
-	quiet_more = false;
 }
 
 /* choose a zip from a list: Enter unpacks it beside itself, L lists it */
