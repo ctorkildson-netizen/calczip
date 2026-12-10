@@ -17,6 +17,7 @@ set(DRV ${TS}/drivers)
 set(MINIZ ${MODULES}/miniz)
 include(${MODULES}/picocalc-extras/fatfs/fatfs.cmake)
 picocalc_fatfs(${TS})		# the SD card, with FatFs
+include(${MODULES}/picocalc-extras/picker/picker.cmake)
 
 add_executable(unzip
     src/unzip.c
@@ -34,7 +35,7 @@ pico_set_program_name(unzip "unzip")
 pico_set_program_version(unzip "1.0")
 pico_enable_stdio_uart(unzip 0)
 pico_enable_stdio_usb(unzip 0)
-target_link_libraries(unzip picocalc_fs
+target_link_libraries(unzip picocalc_picker picocalc_fs
     pico_stdlib pico_status_led hardware_gpio hardware_i2c hardware_spi hardware_pio
     hardware_clocks hardware_powman)
 pico_add_extra_outputs(unzip)

@@ -14,8 +14,11 @@ Copy `unzip.uf2` to `/pico2-apps/` on the card.
     unzip NAME.zip -d FOLDER    unpacks it into FOLDER, made if it isn't there
     unzip -l NAME.zip           lists what's in it
     unzip -o NAME.zip           replaces files without asking
+    unzip                       lets you choose a zip from a list
 
 `.zip` can be left off the name. In the shell's DOS flavour the options are `/L`, `/O` and `/D`.
+
+`unzip` on its own, or started from the loader's menu, shows a list of the zip files in the current folder (or the card's top folder): Enter unpacks the one chosen beside itself, L lists what's in it, Esc goes back.
 
 - Folders in the zip are made as they're met.
 - A file that's already there is replaced only when you say so: `y`, `n`, `a` for all the rest, or `q` to stop.

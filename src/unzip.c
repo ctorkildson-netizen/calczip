@@ -4,6 +4,7 @@
  *     unzip NAME.zip -d FOLDER  unpack it into FOLDER (made if need be)
  *     unzip -l NAME.zip         list what's in it
  *     unzip -o NAME.zip         replace files without asking
+ *     unzip                     choose a zip from a list of them
  *
  * In the shell's DOS flavour the options are /L, /O and /D.  Folders in the
  * zip are made as they're met.  A file that's already there is replaced
@@ -19,11 +20,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "pico/stdlib.h"
 #include "drivers/picocalc.h"
+#include "drivers/lcd.h"
+#include "drivers/font.h"
 #include "ff.h"
 #include "picocalc_shell.h"
 #include "miniz.h"
+#include "picker.h"
 #include "version.h"
 
 PICOCALC_SHELL_TAKES_ARGS("unzip");
@@ -269,26 +274,32 @@ static void usage(void)
 	line("In the DOS flavour: /L, /O and /D.");
 }
 
-/* the shell's words into job; false (having said why) if they don't make sense */
-static bool read_args(job_t *j)
+/* what read_args found to do */
+enum { ARGS_STOP, ARGS_RUN, ARGS_PICK };
+
+/* the shell's words into job: ARGS_RUN, ARGS_PICK (no words: choose a zip,
+   starting in j->dest), or ARGS_STOP (having said why) */
+static int read_args(job_t *j)
 {
 	static char text[PICOCALC_SHELL_ARGS_SIZE];
 	FIL f;
 	UINT got = 0;
-	if (f_open(&f, PICOCALC_SHELL_ARGS_FILE, FA_READ) != FR_OK) { usage(); return false; }	/* not started by the shell */
+	snprintf(j->dest, sizeof j->dest, "/");
+	if (f_open(&f, PICOCALC_SHELL_ARGS_FILE, FA_READ) != FR_OK) return ARGS_PICK;	/* not started by the shell */
 	f_read(&f, text, sizeof text, &got);
 	f_close(&f);
 	f_unlink(PICOCALC_SHELL_ARGS_FILE);
 
 	picocalc_shell_args_t args;
-	if (!picocalc_shell_args_parse(text, got, "unzip", &args) || args.argc == 0) { usage(); return false; }
+	if (!picocalc_shell_args_parse(text, got, "unzip", &args)) return ARGS_PICK;
 	snprintf(j->dest, sizeof j->dest, "%s", args.dir);
+	if (args.argc == 0) return ARGS_PICK;
 	bool have_zip = false, want_dir = false;
 	for (int i = 0; i < args.argc; i++) {
 		const char *w = picocalc_shell_args_word(&args, i);
 		bool opt = (w[0] == '-' || (args.dos && w[0] == '/')) && w[1] && !w[2];
 		if (want_dir) {
-			if (!picocalc_shell_args_path(&args, w, j->dest, sizeof j->dest)) { line("%s isn't a folder name.", w); return false; }
+			if (!picocalc_shell_args_path(&args, w, j->dest, sizeof j->dest)) { line("%s isn't a folder name.", w); return ARGS_STOP; }
 			want_dir = false;
 		} else if (opt && (w[1] == 'l' || w[1] == 'L')) {
 			j->list = true;
@@ -296,52 +307,121 @@ static bool read_args(job_t *j)
 			j->overwrite = true;
 		} else if (opt && (w[1] == 'd' || w[1] == 'D')) {
 			want_dir = true;
+		} else if (opt && (w[1] == 'h' || w[1] == 'H' || w[1] == '?')) {
+			usage();
+			return ARGS_STOP;
 		} else if (opt) {
 			line("unzip doesn't know %s.", w);
 			line("");
 			usage();
-			return false;
+			return ARGS_STOP;
 		} else if (!have_zip) {
-			if (!picocalc_shell_args_path(&args, w, j->zip, sizeof j->zip)) { line("%s isn't a file name.", w); return false; }
+			if (!picocalc_shell_args_path(&args, w, j->zip, sizeof j->zip)) { line("%s isn't a file name.", w); return ARGS_STOP; }
 			have_zip = true;
 		} else {
 			line("unzip takes one zip file (and -d FOLDER for where).");
-			return false;
+			return ARGS_STOP;
 		}
 	}
-	if (want_dir) { line("-d needs a folder after it."); return false; }
-	if (!have_zip) { usage(); return false; }
+	if (want_dir) { line("-d needs a folder after it."); return ARGS_STOP; }
+	if (!have_zip) { usage(); return ARGS_STOP; }
 	/* "unzip books" finds books.zip, as unzip does on a PC */
 	if (!exists(j->zip) && strlen(j->zip) + 4 < sizeof j->zip) {
 		char with[PATH_MAX_];
 		snprintf(with, sizeof with, "%s.zip", j->zip);
 		if (exists(with)) snprintf(j->zip, sizeof j->zip, "%s", with);
 	}
-	return true;
+	return ARGS_RUN;
+}
+
+/* open the zip and list or unpack it */
+static void run(job_t *j)
+{
+	static FIL zf;
+	static mz_zip_archive z;
+	if (f_open(&zf, j->zip, FA_READ) != FR_OK) {
+		line("%s isn't there.", j->zip);
+		return;
+	}
+	memset(&z, 0, sizeof z);
+	z.m_pRead = zip_read;
+	z.m_pIO_opaque = &zf;
+	if (!mz_zip_reader_init(&z, f_size(&zf), 0)) {
+		line("%s isn't a zip file, or it's damaged.", j->zip);
+	} else {
+		if (j->list) list(&z); else unpack(&z, j);
+		mz_zip_reader_end(&z);
+	}
+	f_close(&zf);
+}
+
+static bool is_zip(const char *name)
+{
+	size_t n = strlen(name);
+	return n > 4 && !strcasecmp(name + n - 4, ".zip");
+}
+
+/* back to the console after the picker: its font, a clear screen */
+static void clear(void)
+{
+	lcd_set_font(&font_8x10);
+	lcd_scroll_clear();
+	lcd_clear_screen();
+	printf("\033[2J\033[H");
+	lines = 0;
+	quiet_more = false;
+}
+
+/* choose a zip from a list: Enter unpacks it beside itself, L lists it */
+static void pick(job_t *j)
+{
+	static const char *const help[] = { "L     list what's in it", NULL };
+	static const picker_style_t style = {
+		.title = "unzip: choose a zip file",
+		.filter = is_zip,
+		.noun = "zip file", .nouns = "zip files",
+		.keys = "lL", .keys_help = help,
+		.keys_footer = "L: list",
+	};
+	static char dir[PICKER_PATH], path[PICKER_PATH];
+	static char start[PICKER_PATH];
+	snprintf(dir, sizeof dir, "%s", j->dest);
+	for (;;) {
+		/* the cursor starts on the first zip, not on ".." */
+		start[0] = 0;
+		if (picker_load(dir, is_zip) && picker_file_count() > 0)
+			snprintf(start, sizeof start, "%s", picker_file_name(0));
+		int k = picker_run(&style, dir, start[0] ? start : NULL, path);
+		if (k == 0) return;			/* Esc: straight back */
+		if (k != PICKER_CHOSEN && picker_on_folder()) continue;
+		snprintf(j->zip, sizeof j->zip, "%s", path);
+		snprintf(j->dest, sizeof j->dest, "%s", dir);
+		j->list = k != PICKER_CHOSEN;
+		clear();
+		run(j);
+		if (!j->list) break;
+		printf("\nPress a key for the list.");
+		getchar();
+		clear();
+	}
+	finish();
 }
 
 int main(void)
 {
 	picocalc_init();
 	static job_t job;
-	if (read_args(&job)) {
-		static FIL zf;
-		static mz_zip_archive z;
-		if (f_open(&zf, job.zip, FA_READ) != FR_OK) {
-			line("%s isn't there.", job.zip);
-		} else {
-			memset(&z, 0, sizeof z);
-			z.m_pRead = zip_read;
-			z.m_pIO_opaque = &zf;
-			if (!mz_zip_reader_init(&z, f_size(&zf), 0)) {
-				line("%s isn't a zip file, or it's damaged.", job.zip);
-			} else {
-				if (job.list) list(&z); else unpack(&z, &job);
-				mz_zip_reader_end(&z);
-			}
-			f_close(&zf);
-		}
+	switch (read_args(&job)) {
+	case ARGS_PICK:
+		pick(&job);
+		break;
+	case ARGS_RUN:
+		run(&job);
+		finish();
+		break;
+	default:
+		finish();
 	}
-	finish();
+	if (!picocalc_shell_exit()) finish();	/* Esc in the list goes straight back */
 	return 0;
 }
